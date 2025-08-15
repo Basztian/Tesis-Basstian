@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Buscador de Tesis — Avatar Pixel (Versión fija)</title>
+  <style>
+    /* Mantendremos estilos principales */
+    body { background:#000; color:#0f0; font-family: monospace; margin:0; padding:20px; }
+    .panel { border:1px solid #0f0; padding:10px; margin-bottom:10px; }
+    input { background:#000; color:#0f0; border:1px solid #0f0; padding:5px; }
+    .avatarBox img{ image-rendering: pixelated; width:96px; height:96px; }
+    .topic { cursor:pointer; margin:3px 0; }
+    .topic:hover { background:#020; }
+    mark { background:transparent; color:#0f0; text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <h1>Buscador de mi Tesis</h1>
+  <div class="panel">
+    <div class="avatarBox"><img id="avatarImg" alt="Avatar"/></div>
+    <input id="searchInput" type="text" placeholder="Buscar en mi tesis..." disabled />
+    <button id="downloadLink">Abrir PDF</button>
+  </div>
+  <div class="panel">
+    <h3>Temas numerados</h3>
+    <div id="topicsList">Cargando índice...</div>
+  </div>
+  <div class="panel">
+    <h3>Resultados</h3>
+    <div id="resultsList">(Escribe algo para buscar)</div>
+  </div>
+
+  <script type="module">
+    let PDF_BYTES = null;
+    let PDF_URL = null;
+    let PAGES_TEXT = [];
+    let TOPICS = [];
+    const avatarImg = document.getElementById('avatarImg');
+    const searchInput = document.getElementById('searchInput');
+    const resultsList = document.getElementById('resultsList');
+    const topicsList = document.getElementById('topicsList');
+    const openBtn = document.getElementById('downloadLink');
+
+    // Cargar avatar frame fijo (opcional cambiar ruta)
+    avatarImg.src = 'avatarA.png';
+
+    // Funciones utilitarias
+    const bytesToURL = (bytes) => {
+      if (PDF_URL) URL.revokeObjectURL(PDF_URL);
+      const blob = new Blob([bytes], {type: 'application/pdf'});
+      PDF_URL = URL.createObjectURL(blob);
+      openBtn.onclick = () => window.open(PDF_URL + '#page=1', '_blank');
+    };
+
+    function extractLines(textContent){
+      const items = textContent.items || [];
+      const linesMap = new Map();
+      for(const it of items){
+        const y = Math.round(it.transform[5]);
+        const arr = linesMap.get(y) || [];
+        arr.push(it.str);
+        linesMap.set(y, arr);
+      }
+      const ys = Array.from(linesMap.keys()).sort((a,b)=>b-a);
+      const lines = ys.map(y => (linesMap.get(y)||[]).join(' ').replace(/\s+/g,' ').trim()).filter(Boolean);
+      return lines;
+    }
+
+    function detectTopicsAllPages(){
+      const topicRegex = /^(\d+(?:\.\d+)*)\s+(.{3,})$/;
+      TOPICS = [];
+      for(const p of PAGES_TEXT){
+        p.lines.forEach((line, idx)=>{
+          const m = line.match(topicRegex);
+          if(m){
+            const num = m[1];
+            const title = m[2].replace(/\s+\.{3,}.*/, '').trim();
+            TOPICS.push({num, title, page: p.page, lineIndex: idx});
+          }
+        });
+      }
+      renderTopics();
+    }
+
+    function renderTopics(){
+      if(!TOPICS.length){ topicsList.innerHTML = '(No se detectaron encabezados numerados)'; return; }
+      topicsList.innerHTML = '';
+      TOPICS.forEach(t=>{
+        const div = document.createElement('div');
+        div.className = 'topic';
+        div.textContent = `${t.num} — ${t.title} (p.${t.page})`;
+        div.onclick = ()=> window.open(PDF_URL + `#page=${t.page}`, '_blank');
+        topicsList.appendChild(div);
+      });
+    }
+
+    function nearestTopicForPageLine(page, lineIdx){
+      const candidates = TOPICS.filter(t=>t.page===page && t.lineIndex<=lineIdx);
+      if(!candidates.length) return null;
+      return candidates.sort((a,b)=>b.lineIndex-a.lineIndex)[0];
+    }
+
+    function highlight(text, q){
+      const esc = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const re = new RegExp(esc, 'ig');
+      return text.replace(re, m=>`<mark>${m}</mark>`);
+    }
+
+    function search(q){
+      if(!q){ resultsList.innerHTML = '(Escribe algo para buscar)'; return; }
+      const out = [];
+      const tokens = q.trim().split(/\s+/).filter(Boolean);
+      const re = new RegExp(tokens.map(t=>t.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('.*'), 'i');
+      for(const p of PAGES_TEXT){
+        p.lines.forEach((line, idx)=>{
+          if(re.test(line)){
+            const topic = nearestTopicForPageLine(p.page, idx);
+            const ctx = [p.lines[idx-1]||'', line, p.lines[idx+1]||''].join(' \n ').slice(0, 320);
+            out.push({page:p.page, topic, snippet:ctx});
+          }
+        });
+      }
+      renderResults(out, q);
+    }
+
+    function renderResults(items, q){
+      if(!items.length){ resultsList.innerHTML = '(Sin resultados)'; return; }
+      resultsList.innerHTML = '';
+      items.forEach(it=>{
+        const div = document.createElement('div');
+        div.innerHTML = `<b>Página ${it.page}</b>` + (it.topic? ` — ${it.topic.num}: ${it.topic.title}`:'') + '<br>' + highlight(it.snippet, q);
+        div.onclick = ()=> window.open(PDF_URL + `#page=${it.page}`, '_blank');
+        resultsList.appendChild(div);
+      });
+    }
+
+    // Cargar PDF fijo
+    async function loadPDF(){
+      const bytes = await fetch('tesis.pdf').then(r=>r.arrayBuffer());
+      PDF_BYTES = bytes;
+      bytesToURL(bytes);
+      await indexPDF(bytes);
+      searchInput.disabled = false;
+    }
+
+    async function indexPDF(bytes){
+      const pdfjs = await import('https://cdn.jsdelivr.net/npm/pdfjs-dist@4.7.76/build/pdf.mjs');
+      pdfjs.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.7.76/build/pdf.worker.mjs';
+      const loadingTask = pdfjs.getDocument({data: bytes});
+      const pdf = await loadingTask.promise;
+      PAGES_TEXT = [];
+      for(let p=1; p<=pdf.numPages; p++){
+        const page = await pdf.getPage(p);
+        const textContent = await page.getTextContent();
+        const lines = extractLines(textContent);
+        PAGES_TEXT.push({page:p, lines});
+      }
+      detectTopicsAllPages();
+    }
+
+    searchInput.addEventListener('input', e => search(e.target.value));
+
+    loadPDF();
+  </script>
+</body>
+</html>
